@@ -1,0 +1,75 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: release-gate-alerts
+  namespace: release-gate
+  labels:
+    release: kube-prometheus-stack
+spec:
+  groups:
+    - name: release-gate.slo
+      rules:
+        - alert: ReleaseGateFailClosedSustained
+          expr: |
+            sum by (service) (increase(release_gate_fail_closed_triggers_total[15m])) > 0
+          for: 15m
+          labels:
+            severity: critical
+            team: security
+          annotations:
+            summary: "Release gate has been fail-closed (missing/stale required scanner) for one or more services for over 15 minutes"
+            runbook: "docs/runbooks/on-call-runbook.md#alert-fail-closed-streak-sustained-releasegatefailclosedsustained"
+
+        - alert: ReleaseGateHardBlockRateSpike
+          expr: |
+            sum(increase(release_gate_hard_block_triggers_total[10m])) by (service) > 3
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "More than 3 critical-finding hard blocks for one service in 10 minutes"
+            runbook: "docs/runbooks/on-call-runbook.md#alert-hard-block-rate-spike-releasegatehardblockratespike"
+
+        - alert: ReleaseGateScanAggregationLatencyP99High
+          expr: |
+            histogram_quantile(0.99, sum(rate(release_gate_scan_aggregation_latency_seconds_bucket[10m])) by (le)) > 15
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Scan-aggregation p99 latency exceeds 15s - likely a slow or retrying scanner dependency"
+            runbook: "docs/runbooks/on-call-runbook.md#health-checks"
+
+        - alert: ReleaseGateWaiverExpirySweepStalled
+          expr: |
+            release_gate_active_waivers > 0
+            and
+            (time() - release_gate_waiver_actions_total{action="expired"} offset 1h) > 0
+            unless
+            increase(release_gate_waiver_actions_total{action="expired"}[6h]) > 0
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: "No waivers have expired in 6h despite active waivers existing - the expiry sweep may be stalled"
+            runbook: "docs/runbooks/waiver-expiry-sweep-stalled.md"
+
+        - alert: ReleaseGateWaiversExpiringApproaching
+          expr: |
+            release_gate_waivers_expiring_soon > 5
+          for: 1h
+          labels:
+            severity: info
+          annotations:
+            summary: "More than 5 approved waivers are approaching expiry within the warning window"
+            runbook: "docs/runbooks/on-call-runbook.md#alert-waiver-expiring-soon--alert-waiver-expired-re-block"
+
+        - alert: ReleaseGateReadinessDown
+          expr: |
+            up{job="release-gate"} == 0
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Release gate service is unreachable by Prometheus scrape - consuming CI pipelines will hard-block per the fail-closed-on-gate-down design"
+            runbook: "docs/runbooks/gate-service-down-break-glass.md"

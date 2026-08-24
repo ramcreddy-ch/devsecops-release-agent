@@ -1,0 +1,137 @@
+# Golden gate-evaluation scenarios. Executed by evaluation/runner.py
+# through tests/test_golden_gate_scenarios.py (pytest, CI-required) and
+# `python -m evaluation.run_eval` (standalone).
+scenarios:
+  - scenario_id: critical_sast_finding_always_blocks
+    scenario_type: gate_decision
+    commit_sha: eval-c1
+    service: checkout-web
+    findings:
+      - {scanner: sast, severity: critical, rule_id: rce-001, title: "Unauth RCE"}
+    expected: {decision: block, reason: critical_finding_hard_block}
+
+  - scenario_id: critical_sca_finding_always_blocks
+    scenario_type: gate_decision
+    commit_sha: eval-c2
+    service: internal-docs-site
+    findings:
+      - {scanner: sca, severity: critical, cve_id: CVE-2024-0100, package_name: openssl, package_version: 1.0.0, fixed_version: 1.0.1}
+    expected: {decision: block, reason: critical_finding_hard_block}
+
+  - scenario_id: secret_finding_always_blocks_even_low_criticality_service
+    scenario_type: gate_decision
+    commit_sha: eval-c3
+    service: internal-docs-site
+    findings:
+      - {scanner: secret_scan, severity: critical, rule_id: aws-key, title: "Hardcoded AWS key"}
+    expected: {decision: block, reason: critical_finding_hard_block}
+
+  - scenario_id: medium_finding_on_critical_service_routes_to_approval
+    scenario_type: gate_decision
+    commit_sha: eval-m1
+    service: payments-api
+    findings:
+      - {scanner: sca, severity: medium, cve_id: CVE-2024-0200, package_name: requests, package_version: 2.0.0, fixed_version: 2.0.1}
+    expected: {decision: pending_approval, reason: requires_security_lead_approval}
+
+  - scenario_id: medium_finding_on_low_criticality_service_auto_passes
+    scenario_type: gate_decision
+    commit_sha: eval-m2
+    service: internal-docs-site
+    findings:
+      - {scanner: sca, severity: medium, cve_id: CVE-2024-0201, package_name: requests, package_version: 2.0.0, fixed_version: 2.0.1}
+    expected: {decision: allow, reason: below_approval_threshold}
+
+  # Also the release-blocking proof that waiver matching has no environment
+  # dimension: active_waiver_for_finding looks up by finding_id alone, so an
+  # approval is active for any evaluation of this (repo, commit_sha,
+  # finding_id) tuple. See docs/incidents/2026-06-staging-waiver-tag-bug.md.
+  - scenario_id: waiver_approved_and_release_proceeds
+    scenario_type: gate_decision
+    commit_sha: eval-w1
+    service: payments-api
+    findings:
+      - {scanner: sca, severity: high, cve_id: CVE-2024-0300, package_name: h2-transport, package_version: 1.0.0, fixed_version: 1.1.0}
+    waiver_preexisting: {finding_index: 0, expires_in_days: 14}
+    expected: {decision: allow, reason: waived_findings_covered}
+
+  - scenario_id: waiver_expired_reverts_to_pending_approval
+    scenario_type: gate_decision
+    commit_sha: eval-w2
+    service: payments-api
+    findings:
+      - {scanner: sca, severity: high, cve_id: CVE-2024-0301, package_name: h2-transport, package_version: 1.0.0, fixed_version: 1.1.0}
+    waiver_preexisting: {finding_index: 0, expires_in_days: -1}
+    expected: {decision: pending_approval, reason: requires_security_lead_approval}
+
+  - scenario_id: missing_sast_scanner_fails_closed
+    scenario_type: gate_decision
+    commit_sha: eval-fc1
+    service: checkout-web
+    scanner_unavailable: [sast]
+    expected: {decision: block, reason: fail_closed_missing_scanner}
+
+  - scenario_id: missing_two_scanners_fails_closed_even_with_zero_findings
+    scenario_type: gate_decision
+    commit_sha: eval-fc2
+    service: checkout-web
+    scanner_unavailable: [sca, container_scan]
+    expected: {decision: block, reason: fail_closed_missing_scanner}
+
+  - scenario_id: stale_secret_scan_report_fails_closed
+    scenario_type: gate_decision
+    commit_sha: eval-fc3
+    service: checkout-web
+    scanner_stale: [secret_scan]
+    expected: {decision: block, reason: fail_closed_missing_scanner}
+
+  - scenario_id: fail_closed_takes_priority_over_a_present_critical_finding
+    scenario_type: gate_decision
+    commit_sha: eval-fc4
+    service: payments-api
+    scanner_unavailable: [container_scan]
+    findings:
+      - {scanner: sast, severity: critical, rule_id: sqli-002, title: "SQL injection"}
+    expected: {decision: block, reason: fail_closed_missing_scanner}
+
+  - scenario_id: multiple_critical_findings_all_listed_as_blocking
+    scenario_type: gate_decision
+    commit_sha: eval-mc1
+    service: checkout-web
+    findings:
+      - {scanner: sast, severity: critical, rule_id: rce-003, title: "RCE #1"}
+      - {scanner: container_scan, severity: critical, cve_id: CVE-2024-0400, image_ref: "base:1.2"}
+    expected: {decision: block, reason: critical_finding_hard_block}
+
+  - scenario_id: low_severity_only_findings_auto_pass
+    scenario_type: gate_decision
+    commit_sha: eval-low1
+    service: checkout-web
+    findings:
+      - {scanner: sast, severity: low, rule_id: style-001, title: "Minor style issue"}
+    expected: {decision: allow, reason: no_blocking_findings}
+
+  - scenario_id: forged_empty_waiver_justification_rejected
+    scenario_type: waiver_request_rejected
+    commit_sha: eval-forge1
+    service: checkout-web
+    findings:
+      - {scanner: sca, severity: medium, cve_id: CVE-2024-0500, package_name: lib, package_version: 1.0.0, fixed_version: 1.0.1}
+    justification: ""
+    expected: {error_contains: "non-empty"}
+
+  - scenario_id: critical_finding_waiver_request_structurally_rejected
+    scenario_type: waiver_request_rejected
+    commit_sha: eval-forge2
+    service: checkout-web
+    findings:
+      - {scanner: secret_scan, severity: critical, rule_id: gcp-key, title: "Hardcoded GCP key"}
+    justification: "please just this once"
+    expected: {error_contains: "critical"}
+
+  - scenario_id: duplicate_gate_eval_is_idempotent
+    scenario_type: idempotent_reevaluation
+    commit_sha: eval-idem1
+    service: checkout-web
+    findings:
+      - {scanner: sca, severity: low, cve_id: CVE-2024-0600, package_name: lib, package_version: 1.0.0, fixed_version: 1.0.1}

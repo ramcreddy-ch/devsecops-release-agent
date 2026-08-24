@@ -1,0 +1,36 @@
+# Composite risk-score policy. Loaded once by tools/policy_engine.py and
+# resolved per-service (service_overrides merge onto default).
+#
+# IMPORTANT: severity_weights and require_approval_at_or_above feed only the
+# medium/high routing decision (needs_human_approval / auto-pass). They have
+# NO influence on the critical hard-block rule, which is unconditional,
+# structural code in agents/gate_decision_agent.py -- see docs/adr/0001.
+version: 1
+
+default:
+  severity_weights:
+    info: 0.0
+    low: 1.0
+    medium: 4.0
+    high: 9.0
+    critical: 25.0
+  business_criticality: standard
+  criticality_multipliers:
+    low: 0.75
+    standard: 1.0
+    high: 1.5
+    critical: 2.0
+  # A composite score at or above this triggers pending_approval routing
+  # for medium/high findings not already covered by an active waiver.
+  require_approval_score_threshold: 4.0
+  waiver_default_expiry_days: 30
+
+service_overrides:
+  payments-api:
+    business_criticality: critical
+    require_approval_score_threshold: 2.0
+  checkout-web:
+    business_criticality: high
+  internal-docs-site:
+    business_criticality: low
+    require_approval_score_threshold: 8.0

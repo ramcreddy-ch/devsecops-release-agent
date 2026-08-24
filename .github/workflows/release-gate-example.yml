@@ -1,0 +1,71 @@
+# EXAMPLE workflow for a repo that CONSUMES the DevSecOps Release Gate
+# Agent as a required status check. This file lives in this repo purely as
+# a runnable reference; a real consuming repo (e.g. org/payments-api) would
+# copy this into its own .github/workflows/ and mark the `release-gate`
+# job as a required status check in its branch-protection rules.
+#
+# The gate service posts its own commit status
+# (context: "devsecops/release-gate", see tools/vcs_client.py) directly to
+# the VCS as part of evaluating - this workflow additionally fails its own
+# job on a non-"allow" decision so the PR's check list is unambiguous even
+# before the separate commit-status API call is visible, and so a
+# misconfigured branch-protection rule (forgetting to require the posted
+# status check) doesn't silently let an unevaluated commit merge.
+name: Release Gate
+
+on:
+  pull_request:
+    branches: [main]
+
+jobs:
+  release-gate:
+    name: DevSecOps release gate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Compute webhook signature
+        id: sign
+        env:
+          WEBHOOK_SECRET: ${{ secrets.RELEASE_GATE_WEBHOOK_SECRET }}
+        run: |
+          BODY=$(jq -nc \
+            --arg repo "${{ github.repository }}" \
+            --arg commit_sha "${{ github.event.pull_request.head.sha }}" \
+            --arg service "payments-api" \
+            --arg triggered_by "${{ github.actor }}" \
+            '{repo: $repo, commit_sha: $commit_sha, service: $service, triggered_by: $triggered_by}')
+          SIG=$(printf '%s' "$BODY" | openssl dgst -sha256 -hmac "$WEBHOOK_SECRET" | sed 's/^.* /sha256=/')
+          echo "body=$BODY" >> "$GITHUB_OUTPUT"
+          echo "signature=$SIG" >> "$GITHUB_OUTPUT"
+
+      - name: Call the release gate
+        id: gate
+        run: |
+          RESPONSE=$(curl -sf -X POST "${{ vars.RELEASE_GATE_URL }}/v1/gate/evaluate" \
+            -H "Content-Type: application/json" \
+            -H "X-Signature-256: ${{ steps.sign.outputs.signature }}" \
+            -d '${{ steps.sign.outputs.body }}')
+          echo "$RESPONSE" | jq .
+          DECISION=$(echo "$RESPONSE" | jq -r .decision)
+          REASON=$(echo "$RESPONSE" | jq -r .reason)
+          echo "decision=$DECISION" >> "$GITHUB_OUTPUT"
+          echo "reason=$REASON" >> "$GITHUB_OUTPUT"
+
+      - name: Enforce the gate decision
+        run: |
+          case "${{ steps.gate.outputs.decision }}" in
+            allow)
+              echo "Release gate: allow (${{ steps.gate.outputs.reason }})"
+              ;;
+            pending_approval)
+              echo "::error::Release gate: pending_approval (${{ steps.gate.outputs.reason }}) - a security-lead must approve a waiver before this can merge. See the waiver request opened in #release-security-approvals."
+              exit 1
+              ;;
+            block)
+              echo "::error::Release gate: block (${{ steps.gate.outputs.reason }}) - this commit cannot be released. There is no override for a critical-finding hard block or a fail-closed missing-scanner block; see the DevSecOps Release Gate Agent's docs/adr/0001 and docs/adr/0002."
+              exit 1
+              ;;
+            *)
+              echo "::error::Release gate returned an unrecognized decision: ${{ steps.gate.outputs.decision }}"
+              exit 1
+              ;;
+          esac

@@ -1,0 +1,93 @@
+replicaCount: 3
+
+image:
+  repository: ghcr.io/example-org/devsecops-release-agent
+  tag: "0.1.0"
+  pullPolicy: IfNotPresent
+
+service:
+  type: ClusterIP
+  port: 80
+  targetPort: 8080
+
+serviceAccount:
+  create: true
+  name: release-gate
+  # Replaced by CI/CD with the real IRSA role ARN from `terraform output app_iam_role_arn`
+  irsaRoleArn: "arn:aws:iam::123456789012:role/devsecops-release-agent-dev-app-irsa"
+
+resources:
+  requests:
+    cpu: 250m
+    memory: 512Mi
+  limits:
+    cpu: "1"
+    memory: 1Gi
+
+autoscaling:
+  enabled: true
+  minReplicas: 3
+  maxReplicas: 10
+  targetCPUUtilizationPercentage: 70
+  targetMemoryUtilizationPercentage: 75
+
+networkPolicy:
+  enabled: true
+  allowedEgressCidrs:
+    - 0.0.0.0/0 # tightened per-environment to RDS/scanner/VCS/Slack/Anthropic CIDRs
+
+ingress:
+  enabled: false
+  className: alb
+  host: release-gate.internal.example.com
+  annotations:
+    alb.ingress.kubernetes.io/scheme: internal
+    alb.ingress.kubernetes.io/target-type: ip
+
+env:
+  SERVICE_NAME: devsecops-release-agent
+  ENVIRONMENT: production
+  LOG_LEVEL: INFO
+  LLM_PROVIDER: anthropic
+  LLM_FAST_SCORING_MODEL: claude-haiku-4-5
+  LLM_RISK_SYNTHESIS_MODEL: claude-sonnet-5
+  LLM_AUDIT_REPORT_MODEL: claude-sonnet-5
+  REQUIRED_SCANNERS: "sast,sca,secret_scan,container_scan"
+  SCANNER_MAX_STALENESS_SECONDS: "3600"
+  WAIVER_DEFAULT_EXPIRY_DAYS: "30"
+  WAIVER_EXPIRY_APPROACHING_DAYS: "5"
+  VCS_PROVIDER: github
+  SLACK_APPROVAL_CHANNEL: "#release-security-approvals"
+  OTEL_TRACES_ENABLED: "true"
+  RELEASE_GATE_USE_POSTGRES_CHECKPOINTER: "1"
+
+configMapName: release-gate-config
+secretName: release-gate-secrets
+
+# Local/dev only - see templates/secret.yaml. Production sources secrets via
+# the External Secrets Operator from AWS Secrets Manager
+# (infrastructure/terraform/modules/secrets), not these values.
+secrets: {}
+
+podDisruptionBudget:
+  minAvailable: 2
+
+probes:
+  liveness:
+    path: /healthz
+    initialDelaySeconds: 10
+    periodSeconds: 15
+  readiness:
+    path: /readyz
+    initialDelaySeconds: 5
+    periodSeconds: 10
+
+# Waiver-expiry sweep: turns an expired-on-paper waiver into an actual
+# re-blocked gate evaluation (see docs/adr/0003). Runs as `admin` against
+# this service's own API, in-cluster.
+waiverExpirySweep:
+  enabled: true
+  schedule: "0 * * * *" # hourly
+  image:
+    repository: curlimages/curl
+    tag: "8.10.1"

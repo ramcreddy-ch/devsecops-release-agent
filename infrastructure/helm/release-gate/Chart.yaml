@@ -1,0 +1,13 @@
+apiVersion: v2
+name: release-gate
+description: DevSecOps Release Gate Agent - aggregates SAST/SCA/secret/container scan findings and makes a fail-closed go/no-go release decision with waiver lifecycle management
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+keywords:
+  - devsecops
+  - release-gate
+  - langgraph
+  - agentic-ai
+maintainers:
+  - name: platform-team

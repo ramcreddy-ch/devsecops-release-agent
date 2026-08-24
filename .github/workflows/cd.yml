@@ -1,0 +1,69 @@
+name: CD
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+
+env:
+  IMAGE_NAME: ghcr.io/example-org/devsecops-release-agent
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build-and-push:
+    name: Build and push image
+    runs-on: ubuntu-latest
+    outputs:
+      image_tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compute image tag
+        id: meta
+        run: echo "tag=${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ${{ env.IMAGE_NAME }}:${{ steps.meta.outputs.tag }}
+            ${{ env.IMAGE_NAME }}:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  update-manifest:
+    name: Update Helm image tag (GitOps trigger for ArgoCD)
+    runs-on: ubuntu-latest
+    needs: build-and-push
+    if: github.ref == 'refs/heads/main'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Bump image.tag in values.yaml
+        run: |
+          sed -i "s/tag: \".*\"/tag: \"${{ needs.build-and-push.outputs.image_tag }}\"/" \
+            infrastructure/helm/release-gate/values.yaml
+
+      - name: Commit and push
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add infrastructure/helm/release-gate/values.yaml
+          git diff --cached --quiet || git commit -m "ci: bump image tag to ${{ needs.build-and-push.outputs.image_tag }}"
+          git push
+      # ArgoCD (infrastructure/argocd/application.yaml) watches this repo
+      # with automated sync + selfHeal, so pushing the updated values.yaml
+      # is the full deploy trigger - no separate `argocd app sync` step.

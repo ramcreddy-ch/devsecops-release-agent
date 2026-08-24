@@ -1,0 +1,43 @@
+{{/*
+Waiver-expiry sweep: turns an expired-on-paper waiver into an actual
+re-blocked gate evaluation (docs/adr/0003). A stalled or failing run of
+this CronJob has the same practical effect as a permanent waiver by
+accident - see docs/runbooks/waiver-expiry-sweep-stalled.md.
+*/}}
+{{- if .Values.waiverExpirySweep.enabled }}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: release-gate-waiver-sweep
+  namespace: {{ .Release.Namespace }}
+spec:
+  schedule: {{ .Values.waiverExpirySweep.schedule | quote }}
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 5
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: release-gate-waiver-sweep
+        spec:
+          restartPolicy: Never
+          containers:
+            - name: sweep
+              image: "{{ .Values.waiverExpirySweep.image.repository }}:{{ .Values.waiverExpirySweep.image.tag }}"
+              env:
+                - name: SWEEP_ADMIN_TOKEN
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ .Values.secretName }}
+                      key: SWEEP_ADMIN_TOKEN
+              command:
+                - sh
+                - -c
+                - |
+                  curl -sf -X POST \
+                    -H "Authorization: Bearer ${SWEEP_ADMIN_TOKEN}" \
+                    "http://release-gate.{{ .Release.Namespace }}.svc.cluster.local/v1/waivers/sweep-expired"
+{{- end }}

@@ -1,0 +1,42 @@
+{{- if .Values.networkPolicy.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: release-gate
+  namespace: {{ .Release.Namespace }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: release-gate
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - namespaceSelector: {}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.service.targetPort }}
+  egress:
+    # DNS
+    - to:
+        - namespaceSelector: {}
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # RDS (checkpointer/pgvector/audit-log/gate-evaluation store), and the
+    # scanner/VCS/Slack/Anthropic HTTPS endpoints. Tightened to specific
+    # CIDRs/security groups per environment - see
+    # infrastructure/terraform/modules/rds, which exposes the security group
+    # ID this policy should be paired with at the VPC layer.
+    - to:
+        - ipBlock:
+            cidr: {{ .Values.networkPolicy.allowedEgressCidrs | first }}
+      ports:
+        - protocol: TCP
+          port: 443
+        - protocol: TCP
+          port: 5432
+{{- end }}
